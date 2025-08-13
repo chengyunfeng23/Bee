@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>改进的蜜蜂采花粉模拟</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f0f0f0;
+            font-family: Arial, sans-serif;
+        }
+        #infoPanel {
+            margin: 10px;
+            padding: 10px 20px;
+            background-color: white;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+            width: 760px;
+            height: 100px;
+        }
+        #simulationCanvas {
+            border: 2px solid #333;
+            background-color: #e6ffb3;
+        }
+        .stats {
+            margin: 5px 0;
+            display: inline-block;
+            width: 24%;
+        }
+        #rewardDisplay {
+            color: green;
+            font-weight: bold;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div id="infoPanel">
+        <div class="stats">有花粉的花: <span id="pollenCount">0</span>/10</div>
+        <div class="stats">总奖励: <span id="totalReward">0</span></div>
+        <div class="stats">蜜蜂状态: <span id="beeStatus">探索中</span></div>
+        <div class="stats">最近目标: <span id="nearestFlower">无</span></div>
+        <div id="rewardDisplay"></div>
+    </div>
+    <canvas id="simulationCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById("simulationCanvas");
+        const ctx = canvas.getContext("2d");
+        const pollenCountElem = document.getElementById("pollenCount");
+        const totalRewardElem = document.getElementById("totalReward");
+        const beeStatusElem = document.getElementById("beeStatus");
+        const nearestFlowerElem = document.getElementById("nearestFlower");
+        const rewardDisplayElem = document.getElementById("rewardDisplay");
+
+        // 设置画布大小
+        canvas.width = 800;
+        canvas.height = 600;
+
+        // 花朵数组
+        const flowers = [];
+        // 蜜蜂属性
+        const bee = {
+            x: canvas.width / 2,
+            y: canvas.height / 2,
+            size: 8,
+            speed: 2.2,
+            directionX: 0,
+            directionY: 0,
+            targetFlower: null,
+            detectionRange: 200, // 扩大探测范围
+            boundaryAvoidanceRange: 80, // 边界躲避范围
+            totalReward: 0,
+            explorationRate: 0.2, // 降低探索率，更专注于目标
+            recentRewards: []
+        };
+
+        // 创建10朵花，均匀分布在整个屏幕
+        function createFlowers() {
+            // 将屏幕分成网格，确保花朵分布均匀
+            const gridSize = 3;
+            const cellWidth = canvas.width / (gridSize + 1);
+            const cellHeight = canvas.height / (gridSize + 1);
+            
+            let placed = 0;
+            while (placed < 10) {
+                // 在网格中随机选择位置，确保全屏幕分布
+                const gridX = Math.floor(Math.random() * gridSize) + 1;
+                const gridY = Math.floor(Math.random() * gridSize) + 1;
+                const x = gridX * cellWidth + (Math.random() - 0.5) * cellWidth * 0.6;
+                const y = gridY * cellHeight + (Math.random() - 0.5) * cellHeight * 0.6;
+                const radius = Math.random() * 5 + 8;
+                
+                // 检查是否与已有花朵重叠
+                let overlap = false;
+                flowers.forEach(flower => {
+                    const dx = flower.x - x;
+                    const dy = flower.y - y;
+                    const distance = Math.hypot(dx, dy);
+                    if (distance < flower.radius + radius + 10) {
+                        overlap = true;
+                    }
+                });
+                
+                if (!overlap) {
+                    flowers.push({
+                        x,
+                        y,
+                        radius,
+                        hasPollen: Math.random() > 0.3, // 70%概率初始有花粉
+                        lastPollenTaken: null,
+                        pollenRegenTime: 10000 // 10秒再生
+                    });
+                    placed++;
+                }
+            }
+        }
+
+        // 初始化蜜蜂方向
+        function initBeeDirection() {
+            const angle = Math.random() * Math.PI * 2;
+            bee.directionX = Math.cos(angle);
+            bee.directionY = Math.sin(angle);
+        }
+
+        // 寻找目标花朵 - 改进版：检测全屏幕花朵
+        function findTargetFlower() {
+            let bestFlower = null;
+            let bestScore = -Infinity;
+            
+            flowers.forEach(flower => {
+                if (flower.hasPollen) {
+                    const dx = flower.x - bee.x;
+                    const dy = flower.y - bee.y;
+                    const distance = Math.hypot(dx, dy);
+                    
+                    // 计算花朵分数：距离越近分数越高，但过近会降低（避免过于专注一个目标）
+                    let score = 1 / (distance + 1); // 基础分数：距离越近越高
+                    
+                    // 对远距离但在探测范围内的花朵给予额外分数，确保能发现它们
+                    if (distance > bee.detectionRange * 0.5 && distance < bee.detectionRange) {
+                        score += 0.2;
+                    }
+                    
+                    // 对屏幕上方的花朵给予轻微偏好，解决原问题
+                    const yRatio = 1 - (flower.y / canvas.height); // 上方花朵y值小，这个比例接近1
+                    score += yRatio * 0.1;
+                    
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestFlower = flower;
+                    }
+                }
+            });
+            
+            // 如果没有找到近距离目标，扩大搜索范围寻找任何有花粉的花
+            if (!bestFlower) {
+                flowers.forEach(flower => {
+                    if (flower.hasPollen) {
+                        bestFlower = flower;
+                    }
+                });
+            }
+            
+            return bestFlower;
+        }
+
+        // 边界躲避逻辑
+        function avoidBoundaries() {
+            let avoidanceX = 0;
+            let avoidanceY = 0;
+            
+            // 距离左右边界过近
+            if (bee.x < bee.boundaryAvoidanceRange) {
+                // 向右躲避，距离越近躲避力度越大
+                avoidanceX = (bee.boundaryAvoidanceRange - bee.x) / bee.boundaryAvoidanceRange;
+            } else if (bee.x > canvas.width - bee.boundaryAvoidanceRange) {
+                // 向左躲避
+                avoidanceX = -(bee.x - (canvas.width - bee.boundaryAvoidanceRange)) / bee.boundaryAvoidanceRange;
+            }
+            
+            // 距离上下边界过近
+            if (bee.y < bee.boundaryAvoidanceRange) {
+                // 向下躲避
+                avoidanceY = (bee.boundaryAvoidanceRange - bee.y) / bee.boundaryAvoidanceRange;
+            } else if (bee.y > canvas.height - bee.boundaryAvoidanceRange) {
+                // 向上躲避
+                avoidanceY = -((bee.y - (canvas.height - bee.boundaryAvoidanceRange)) / bee.boundaryAvoidanceRange);
+            }
+            
+            // 应用边界躲避力
+            if (Math.abs(avoidanceX) > 0 || Math.abs(avoidanceY) > 0) {
+                // 归一化躲避向量
+                const avoidDistance = Math.hypot(avoidanceX, avoidanceY);
+                if (avoidDistance > 0) {
+                    avoidanceX /= avoidDistance;
+                    avoidanceY /= avoidDistance;
+                }
+                
+                // 将躲避力与当前方向结合
+                bee.directionX = bee.directionX * 0.7 + avoidanceX * 0.3;
+                bee.directionY = bee.directionY * 0.7 + avoidanceY * 0.3;
+                
+                // 重新归一化方向向量
+                const newDistance = Math.hypot(bee.directionX, bee.directionY);
+                if (newDistance > 0) {
+                    bee.directionX /= newDistance;
+                    bee.directionY /= newDistance;
+                }
+            }
+        }
+
+        // 检查花粉再生
+        function checkPollenRegeneration() {
+            const now = Date.now();
+            flowers.forEach(flower => {
+                if (!flower.hasPollen && flower.lastPollenTaken) {
+                    if (now - flower.lastPollenTaken >= flower.pollenRegenTime) {
+                        flower.hasPollen = true;
+                        showReward(flower.x, flower.y, "花粉再生!", "blue");
+                    }
+                }
+            });
+        }
+
+        // 计算奖励
+        function calculateReward() {
+            let reward = -0.05; // 降低基础惩罚，给更多探索空间
+            let rewardText = "";
+            
+            // 检查是否采集到花粉
+            flowers.forEach(flower => {
+                if (flower.hasPollen) {
+                    const dx = flower.x - bee.x;
+                    const dy = flower.y - bee.y;
+                    const distance = Math.hypot(dx, dy);
+                    
+                    if (distance < bee.size + flower.radius) {
+                        flower.hasPollen = false;
+                        flower.lastPollenTaken = Date.now();
+                        reward += 10; // 采集花粉的奖励
+                        rewardText = "+10 采集花粉!";
+                    }
+                }
+            });
+            
+            // 向目标移动的奖励
+            if (bee.targetFlower && bee.targetFlower.hasPollen) {
+                const dx = bee.targetFlower.x - bee.x;
+                const dy = bee.targetFlower.y - bee.y;
+                const currentDistance = Math.hypot(dx, dy);
+                const previousDistance = Math.hypot(
+                    bee.targetFlower.x - (bee.x - bee.directionX * bee.speed),
+                    bee.targetFlower.y - (bee.y - bee.directionY * bee.speed)
+                );
+                
+                if (currentDistance < previousDistance) {
+                    reward += 0.3; // 靠近目标的奖励
+                    if (!rewardText) rewardText = "+0.3 靠近目标";
+                } else if (currentDistance > previousDistance) {
+                    reward -= 0.2; // 远离目标的惩罚
+                    if (!rewardText) rewardText = "-0.2 远离目标";
+                }
+            }
+            
+            // 边界附近惩罚（鼓励远离边界）
+            if (bee.x < bee.boundaryAvoidanceRange || bee.x > canvas.width - bee.boundaryAvoidanceRange ||
+                bee.y < bee.boundaryAvoidanceRange || bee.y > canvas.height - bee.boundaryAvoidanceRange) {
+                reward -= 0.5; // 边界附近惩罚
+                if (!rewardText) rewardText = "-0.5 靠近边界";
+            }
+            
+            // 更新总奖励
+            bee.totalReward += reward;
+            bee.recentRewards.push(reward);
+            if (bee.recentRewards.length > 100) {
+                bee.recentRewards.shift();
+            }
+            
+            // 显示奖励文本
+            if (rewardText) {
+                showReward(bee.x, bee.y, rewardText, reward > 0 ? "green" : "red");
+            }
+            
+            return reward;
+        }
+
+        // 显示奖励文本
+        function showReward(x, y, text, color) {
+            rewardDisplayElem.textContent = text;
+            rewardDisplayElem.style.color = color;
+            
+            // 1秒后清除奖励文本
+            setTimeout(() => {
+                rewardDisplayElem.textContent = "";
+            }, 1000);
+        }
+
+        // 移动蜜蜂
+        function moveBee() {
+            // 检查花粉再生
+            checkPollenRegeneration();
+            
+            // 寻找目标花朵
+            if (!bee.targetFlower || !bee.targetFlower.hasPollen) {
+                bee.targetFlower = findTargetFlower();
+                
+                // 更新最近目标显示
+                if (bee.targetFlower) {
+                    const distance = Math.hypot(bee.targetFlower.x - bee.x, bee.targetFlower.y - bee.y).toFixed(0);
+                    nearestFlowerElem.textContent = `距离 ${distance}px`;
+                } else {
+                    nearestFlowerElem.textContent = "无";
+                }
+            }
+            
+            // 计算奖励
+            calculateReward();
+            
+            // 决定移动方向
+            if (bee.targetFlower && Math.random() > bee.explorationRate) {
+                // 向目标移动
+                const dx = bee.targetFlower.x - bee.x;
+                const dy = bee.targetFlower.y - bee.y;
+                const distance = Math.hypot(dx, dy);
+                
+                if (distance > 0) {
+                    // 基础方向指向目标
+                    bee.directionX = dx / distance;
+                    bee.directionY = dy / distance;
+                    
+                    // 根据最近奖励调整随机性
+                    const avgReward = bee.recentRewards.reduce((sum, r) => sum + r, 0) / bee.recentRewards.length;
+                    const randomness = Math.max(0.05, 0.4 - avgReward * 0.1);
+                    
+                    // 添加随机扰动
+                    bee.directionX += (Math.random() - 0.5) * randomness;
+                    bee.directionY += (Math.random() - 0.5) * randomness;
+                }
+            } else {
+                // 随机探索 - 改进：更有目的性的探索模式
+                if (Math.random() < 0.1) { // 10%概率改变方向
+                    const angleChange = (Math.random() - 0.5) * Math.PI / 2; // 最大90度转向
+                    const currentAngle = Math.atan2(bee.directionY, bee.directionX);
+                    const newAngle = currentAngle + angleChange;
+                    bee.directionX = Math.cos(newAngle);
+                    bee.directionY = Math.sin(newAngle);
+                }
+            }
+            
+            // 应用边界躲避
+            avoidBoundaries();
+            
+            // 归一化方向向量
+            const distance = Math.hypot(bee.directionX, bee.directionY);
+            if (distance > 0) {
+                bee.directionX /= distance;
+                bee.directionY /= distance;
+            }
+            
+            // 移动蜜蜂
+            bee.x += bee.directionX * bee.speed;
+            bee.y += bee.directionY * bee.speed;
+            
+            // 确保不会完全触碰边界
+            const margin = bee.size * 2;
+            if (bee.x < margin) bee.x = margin;
+            if (bee.x > canvas.width - margin) bee.x = canvas.width - margin;
+            if (bee.y < margin) bee.y = margin;
+            if (bee.y > canvas.height - margin) bee.y = canvas.height - margin;
+        }
+
+        // 绘制花朵
+        function drawFlowers() {
+            flowers.forEach(flower => {
+                // 绘制花茎
+                ctx.beginPath();
+                ctx.moveTo(flower.x, flower.y);
+                ctx.lineTo(flower.x, flower.y + flower.radius * 2);
+                ctx.strokeStyle = "#228B22";
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                
+                // 绘制花瓣
+                ctx.beginPath();
+                ctx.arc(flower.x, flower.y, flower.radius, 0, Math.PI * 2);
+                ctx.fillStyle = flower.hasPollen ? "#FF69B4" : "#CCCCCC";
+                ctx.fill();
+                
+                // 绘制花心
+                ctx.beginPath();
+                ctx.arc(flower.x, flower.y, flower.radius / 3, 0, Math.PI * 2);
+                ctx.fillStyle = flower.hasPollen ? "#FFD700" : "#999999";
+                ctx.fill();
+            });
+        }
+
+        // 绘制蜜蜂
+        function drawBee() {
+            // 蜜蜂身体
+            ctx.beginPath();
+            ctx.ellipse(bee.x, bee.y, bee.size * 1.5, bee.size, 0, 0, Math.PI * 2);
+            ctx.fillStyle = "#FFD700";
+            ctx.fill();
+            
+            // 蜜蜂条纹
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(bee.x - bee.size, bee.y - bee.size/2, bee.size/3, bee.size);
+            ctx.fillRect(bee.x - bee.size/3, bee.y - bee.size/2, bee.size/3, bee.size);
+            
+            // 蜜蜂翅膀
+            ctx.beginPath();
+            ctx.ellipse(bee.x - bee.size/2, bee.y - bee.size/2, bee.size, bee.size/1.5, 0, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(173, 216, 230, 0.7)";
+            ctx.fill();
+            
+            // 蜜蜂眼睛（看向飞行方向）
+            const eyeOffsetX = Math.cos(Math.atan2(bee.directionY, bee.directionX)) * bee.size;
+            const eyeOffsetY = Math.sin(Math.atan2(bee.directionY, bee.directionX)) * bee.size;
+            ctx.beginPath();
+            ctx.arc(bee.x + eyeOffsetX, bee.y + eyeOffsetY, bee.size / 3, 0, Math.PI * 2);
+            ctx.fillStyle = "#000000";
+            ctx.fill();
+        }
+
+        // 绘制探测范围和边界躲避范围
+        function drawRanges() {
+            // 绘制探测范围
+            if (bee.targetFlower) {
+                ctx.beginPath();
+                ctx.arc(bee.x, bee.y, bee.detectionRange, 0, Math.PI * 2);
+                ctx.strokeStyle = "rgba(0, 255, 0, 0.2)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+            
+            // 绘制边界躲避范围
+            ctx.beginPath();
+            ctx.rect(
+                bee.boundaryAvoidanceRange, 
+                bee.boundaryAvoidanceRange, 
+                canvas.width - bee.boundaryAvoidanceRange * 2, 
+                canvas.height - bee.boundaryAvoidanceRange * 2
+            );
+            ctx.strokeStyle = "rgba(255, 0, 0, 0.1)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        }
+
+        // 更新统计信息
+        function updateStats() {
+            const pollenCount = flowers.filter(f => f.hasPollen).length;
+            pollenCountElem.textContent = pollenCount;
+            totalRewardElem.textContent = bee.totalReward.toFixed(1);
+            
+            if (bee.targetFlower && bee.targetFlower.hasPollen) {
+                beeStatusElem.textContent = "前往采蜜";
+            } else {
+                beeStatusElem.textContent = "探索中";
+            }
+        }
+
+        // 动画循环
+        function animate() {
+            // 清空画布
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // 移动蜜蜂
+            moveBee();
+            
+            // 绘制元素
+            drawFlowers();
+            drawRanges(); // 显示探测范围和边界躲避范围
+            drawBee();
+            
+            // 更新统计
+            updateStats();
+            
+            // 继续动画
+            requestAnimationFrame(animate);
+        }
+
+        // 初始化
+        createFlowers();
+        initBeeDirection();
+        animate();
+    </script>
+</body>
+</html>
